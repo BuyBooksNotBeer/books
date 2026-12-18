@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Live Quotes</title>
+    <style>
+        body { font-family: sans-serif; padding: 24px; margin: 0; }
+        h1 { font-size: 1.5rem; }
+        .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+        input[type="text"] { padding: 8px; width: 280px; }
+        button { padding: 8px 14px; cursor: pointer; }
+        .status { color: #555; margin-bottom: 12px; font-size: 0.9rem; }
+        .table-wrap { overflow-x: auto; }
+        table { border-collapse: collapse; width: 100%; table-layout: auto; }
+        th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        th { background: #f5f5f5; }
+        th:first-child, td:first-child { text-align: left; }
+        .error { color: #b91c1c; }
+        .empty { color: #777; text-align: center; padding: 20px; }
+    </style>
+</head>
+<body>
+    <h1>Live Quotes</h1>
+    <div class="controls">
+        <input id="symbols" type="text" placeholder="Symbols, comma separated (e.g. QQQ,AAPL,MSFT)" />
+        <button id="startBtn">Start</button>
+        <button id="stopBtn">Stop</button>
+    </div>
+    <div id="status" class="status"></div>
+    <div class="table-wrap">
+    <table>
+        <thead>
+            <tr>
+                <th>Symbol</th>
+                <th>Last</th>
+                <th>Bid</th>
+                <th>Ask</th>
+                <th>Open</th>
+                <th>Prev Close</th>
+                <th>Volume</th>
+                <th>Prev Volume</th>
+                <th>1DTE IV</th>
+                <th class="range-col">Next Day Range</th>
+                <th>Status</th>
+                <th>Updated</th>
+            </tr>
+        </thead>
+        <tbody id="quotesBody">
+            <tr><td colspan="12" class="empty">Enter symbols and press Start.</td></tr>
+        </tbody>
+    </table>
+    </div>
+
+    <script>
+        const POLL_INTERVAL_MS = 5000;
+        const quotesBody = document.getElementById("quotesBody");
+        const statusEl = document.getElementById("status");
+        let timer = null;
+        let symbols = [];
+
+        function parseCsv(text) {
+            const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
+            if (lines.length < 2) return [];
+            const header = lines[0].split(",");
+            return lines.slice(1).map(line => {
+                const cells = line.split(",");
+                if (cells.length < header.length) {
+                    return { error: line };
+                }
+                const row = {};
+                header.forEach((h, i) => row[h] = cells[i]);
+                return row;
+            });
+        }
+
+        function formatNumber(value) {
+            if (value === undefined || value === null || value === "") return "";
+            const n = Number(value);
+            return Number.isFinite(n) ? n : value;
+        }
+
+        function formatVolume(value) {
+            const n = Number(value);
+            return Number.isFinite(n) ? n.toLocaleString() : value;
+        }
+
+        function formatIv(value) {
+            if (value === undefined || value === null || value === "" || value === "null") return "";
+            const n = Number(value);
+            return Number.isFinite(n) ? n.toFixed(4) : value;
+        }
+
+        function formatRange(iv, range) {
+            if (range === undefined || range === null || range === "" || range === "N/A" || range === "null") {
+                return "";
+            }
+            const parts = String(range).split("-").map(p => p.trim());
+            if (parts.length === 2) {
+                const low = Number(parts[0]);
+                const high = Number(parts[1]);
+                if (Number.isFinite(low) && Number.isFinite(high)) {
+                    return `${low.toFixed(2)} - ${high.toFixed(2)}`;
+                }
+            }
+            return String(range);
+        }
+
+        function render() {
+            const rows = [];
+            const now = new Date().toLocaleTimeString();
+            symbols.forEach(symbol => {
+                const entry = state[symbol];
+                if (!entry) return;
+                if (entry.error) {
+                    rows.push(`<tr><td>${escapeHtml(symbol)}</td><td colspan="10" class="error">${escapeHtml(entry.error)}</td><td>${now}</td></tr>`);
+                    return;
+                }
+                rows.push(`
+                    <tr>
+                        <td>${escapeHtml(entry.symbol || symbol)}</td>
+                        <td>${escapeHtml(String(formatNumber(entry.last)))}</td>
+                        <td>${escapeHtml(String(formatNumber(entry.bid)))}</td>
+                        <td>${escapeHtml(String(formatNumber(entry.ask)))}</td>
+                        <td>${escapeHtml(String(formatNumber(entry.open)))}</td>
+                        <td>${escapeHtml(String(formatNumber(entry.previousclose)))}</td>
+                        <td>${escapeHtml(String(formatVolume(entry.volume)))}</td>
+                        <td>${escapeHtml(String(formatVolume(entry.previousvolume)))}</td>
+                        <td>${escapeHtml(formatIv(entry["1dte iv"]))}</td>
+                        <td class="range-col">${escapeHtml(formatRange(entry["1dte iv"], entry.nextdayrange))}</td>
+                        <td>${escapeHtml(entry.status || "")}</td>
+                        <td>${entry.updatedAt || now}</td>
+                    </tr>`);
+            });
+            if (rows.length === 0) {
+                rows.push('<tr><td colspan="12" class="empty">Waiting for quotes…</td></tr>');
+            }
+            quotesBody.innerHTML = rows.join("");
+        }
+
+        function escapeHtml(text) {
+            return String(text)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        const state = {};
+
+        async function pollOnce() {
+            const now = new Date().toLocaleTimeString();
+            try {
+                const response = await fetch(`/quote?symbols=${encodeURIComponent(symbols.join(","))}`);
+                const text = await response.text();
+                const parsed = parseCsv(text);
+                const bySymbol = {};
+                parsed.forEach(row => {
+                    if (row && !row.error && row.symbol) {
+                        bySymbol[row.symbol.toUpperCase()] = row;
+                    }
+                });
+                parsed.filter(row => row && row.error).forEach(row => {
+                    const symbol = row.error.split(",")[0].trim().toUpperCase();
+                    if (symbol) bySymbol[symbol] = { error: row.error };
+                });
+                symbols.forEach(symbol => {
+                    const row = bySymbol[symbol.toUpperCase()];
+                    if (row) {
+                        state[symbol] = { ...row, updatedAt: now };
+                    } else if (parsed.length === 0) {
+                        state[symbol] = { error: text.trim() || "No data" };
+                    } else {
+                        state[symbol] = { error: "Quote not ready" };
+                    }
+                });
+            } catch (e) {
+                symbols.forEach(symbol => {
+                    state[symbol] = { error: "Request failed: " + e.message };
+                });
+            }
+            render();
+        }
+
+        function startPolling() {
+            const raw = document.getElementById("symbols").value;
+            symbols = raw.split(",").map(s => s.trim()).filter(s => s.length > 0);
+            if (symbols.length === 0) {
+                statusEl.textContent = "Please enter at least one symbol.";
+                return;
+            }
+            symbols.forEach(s => { state[s] = state[s] || null; });
+            statusEl.textContent = `Polling ${symbols.join(", ")} every ${POLL_INTERVAL_MS / 1000}s.`;
+            if (timer) clearInterval(timer);
+            pollOnce();
+            timer = setInterval(pollOnce, POLL_INTERVAL_MS);
+        }
+
+        function stopPolling() {
+            if (timer) {
+                clearInterval(timer);
+                timer = null;
+                statusEl.textContent = "Stopped.";
+            }
+        }
+
+        document.getElementById("startBtn").addEventListener("click", startPolling);
+        document.getElementById("stopBtn").addEventListener("click", stopPolling);
+    </script>
+</body>
+</html>

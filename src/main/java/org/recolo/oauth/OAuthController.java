@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -17,9 +18,16 @@ import com.github.scribejava.core.model.OAuth1AccessToken;
 import com.github.scribejava.core.model.OAuth1RequestToken;
 import com.github.scribejava.core.oauth.OAuth10aService;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 
 @RestController
+@Tag(name = "OAuth", description = "E*Trade 3-legged OAuth 1.0a login flow")
 public class OAuthController
 {
     public static Logger logger = LoggerFactory.getLogger(OAuthController.class);
@@ -41,7 +49,10 @@ public class OAuthController
 
 
 
+    @CrossOrigin(origins = "*")
     @GetMapping("/login")
+    @Operation(summary = "Start OAuth login", description = "Fetches a request token and serves an HTML page with the E*Trade authorize link and verifier form.")
+    @ApiResponse(responseCode = "200", description = "HTML login page", content = @Content(mediaType = "text/html", schema = @Schema(type = "string")))
     public void login(HttpServletResponse response) throws IOException, ExecutionException, InterruptedException 
     {
         logger.info("OAuth login initiated");
@@ -80,7 +91,10 @@ public class OAuthController
     }
 
     @PostMapping("/callback")
-    public void callback(HttpServletResponse response, @RequestParam("verifier") String verifier) throws IOException, ExecutionException, InterruptedException 
+    @Operation(summary = "Complete OAuth login", description = "Exchanges the verifier PIN for an access token and persists it to Access.token.")
+    @ApiResponse(responseCode = "200", description = "HTML confirmation page", content = @Content(mediaType = "text/html", schema = @Schema(type = "string")))
+    public void callback(HttpServletResponse response,
+            @Parameter(description = "Verifier PIN shown after authorizing on E*Trade") @RequestParam("verifier") String verifier) throws IOException, ExecutionException, InterruptedException 
     {
         // Send in Verifier in exchange for Access Token
         this.accessToken = oauthService.getAccessToken(requestToken, verifier);
